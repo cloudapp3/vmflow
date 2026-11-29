@@ -433,7 +433,7 @@ func TestInstallScriptReadmeExportMakesBinaryResolvable(t *testing.T) {
 
 	const script = `
 VMFLOW_BIN_DIR="$(
-  bash install.sh --version "$1" --print-install-dir
+  bash "$2" --version "$1" --print-install-dir
 )" \
   && [ -n "$VMFLOW_BIN_DIR" ] \
   && [ "${VMFLOW_BIN_DIR#/}" != "$VMFLOW_BIN_DIR" ] \
@@ -441,12 +441,8 @@ VMFLOW_BIN_DIR="$(
   && export PATH="$VMFLOW_BIN_DIR:$PATH" \
   && command -v vmflow
 `
-	cmd := exec.Command("bash", "-c", script, "vmflow-readme-test", "v"+testInstallVersion)
-	cmd.Env = append(os.Environ(),
-		"PATH="+fixture.fakeBin+string(os.PathListSeparator)+"/usr/bin:/bin",
-		"FAKE_ARCHIVE="+fixture.archive,
-		"FAKE_CHECKSUMS="+fixture.checksums,
-	)
+	cmd := exec.Command("bash", "-c", script, "vmflow-readme-test", "v"+testInstallVersion, fixture.script)
+	cmd.Env = installerTestEnv(fixture)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("README PATH integration failed: %v\n%s", err, out)
@@ -696,6 +692,11 @@ type installFixture struct {
 	archive   string
 	checksums string
 	fakeBin   string
+	// script is the sandboxed copy of install.sh the tests run, and
+	// systemRoot the directory standing in for the system root inside it.
+	// See install_sandbox_test.go.
+	script     string
+	systemRoot string
 }
 
 func newInstallFixture(t *testing.T, configEntry string) installFixture {
@@ -756,7 +757,14 @@ fi
 	if err := os.WriteFile(filepath.Join(fakeBin, "curl"), []byte(fakeCurl), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return installFixture{archive: archivePath, checksums: checksumsPath, fakeBin: fakeBin}
+	sandbox := newInstallerSandbox(t)
+	return installFixture{
+		archive:    archivePath,
+		checksums:  checksumsPath,
+		fakeBin:    fakeBin,
+		script:     sandbox.script,
+		systemRoot: sandbox.root,
+	}
 }
 
 func writeInstallArchive(t *testing.T, path, configEntry string) {
@@ -822,16 +830,12 @@ func runInstallScriptArgs(t *testing.T, fixture installFixture, wantSuccess bool
 	return string(out)
 }
 
+// installScriptCommand runs the sandboxed installer; nothing here may execute
+// the shipped install.sh directly.
 func installScriptCommand(t *testing.T, fixture installFixture, args ...string) *exec.Cmd {
 	t.Helper()
-	cmdArgs := append([]string{"install.sh"}, args...)
-	cmd := exec.Command("bash", cmdArgs...)
-	cmd.Env = append(os.Environ(),
-		"PATH="+fixture.fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"FAKE_ARCHIVE="+fixture.archive,
-		"FAKE_CHECKSUMS="+fixture.checksums,
-		"FAKE_VERSION=v"+testInstallVersion,
-	)
+	cmd := exec.Command("bash", append([]string{fixture.script}, args...)...)
+	cmd.Env = installerTestEnv(fixture)
 	return cmd
 }
 
