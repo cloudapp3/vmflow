@@ -17,10 +17,10 @@ Documentation: [English quick start](https://github.com/cloudapp3/vmdocs/blob/ma
 > **完整使用指南:** [中文文档源码](https://github.com/cloudapp3/vmdocs/tree/main/sites/vmflow/docs/zh) —— 覆盖安装、配置、运维、安全加固与排错。English quick reference is below; the deep guide is in the [public docs source](https://github.com/cloudapp3/vmdocs/tree/main/sites/vmflow/docs).
 
 <p align="center">
-  <img src="assets/vmflow-demo.gif" width="960" alt="vmflow v0.3.0 TUI showing the Host Network dashboard, running TCP and UDP rules, bandwidth and traffic quotas, successful precheck, and language selection">
+  <img src="assets/vmflow-demo.gif" width="960" alt="vmflow TUI showing the Host Network dashboard, running TCP, UDP and tcp+udp rules, per-rule bandwidth and quota limits, a passed precheck, and language selection">
 </p>
 
-<p align="center"><sub>Real v0.3.0 TUI output: Host Network, TCP/UDP/tcp+udp rules, bandwidth and daily/monthly quotas, precheck, and language views.</sub></p>
+<p align="center"><sub>Real TUI output: Host Network dashboard, TCP/UDP/tcp+udp rules, per-rule bandwidth and quota limits, precheck, and language views.</sub></p>
 
 ## TCP/UDP port forwarding features
 
