@@ -57,11 +57,11 @@ Install the current stable release and put it on `PATH` for the current shell
 ```bash
 VMFLOW_BIN_DIR="$(
   curl -fsSL https://raw.githubusercontent.com/cloudapp3/vmflow/main/install.sh \
-    | bash -s -- --version v0.4.0 --print-install-dir
+    | bash -s -- --version v0.5.0 --print-install-dir
 )" && export PATH="$VMFLOW_BIN_DIR:$PATH"
 ```
 
-Omit `--version v0.4.0` to follow the latest stable release automatically. For
+Omit `--version v0.5.0` to follow the latest stable release automatically. For
 directory selection, `--system`, checksum verification, and shell startup-file
 handling, see [Installation details](#installation-details).
 
@@ -162,7 +162,7 @@ sudo only to prepare, inspect, and write the target directory:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cloudapp3/vmflow/main/install.sh \
-  | bash -s -- --version v0.4.0 --system
+  | bash -s -- --version v0.5.0 --system
 ```
 
 `--system` changes only the executable installation directory. Configuration is
