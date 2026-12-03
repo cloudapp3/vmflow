@@ -383,6 +383,7 @@ vmflow status        [-config path] [-json]
 vmflow ctl           [-token TOKEN] <health|rules|stats|metrics|precheck|reload>
 vmflow tui           [-token TOKEN]
 vmflow mcp           [-token TOKEN] [--write]
+vmflow rule          <list|add|edit|rm|enable|disable> [-token TOKEN] [-json] [-dry-run]
 vmflow version       [-json]
 vmflow update        [--check] [--version tag]
 vmflow service       (install|start|uninstall|status) [--config path] [--binary path] [--user name] [--log-file path]
@@ -393,11 +394,46 @@ vmflow uninstall     [--dry-run]
 Self-update is supported on Linux and macOS. On Windows, download and install
 the release ZIP manually.
 
-Aliases are available: `ctl=c`, `tui=t`, `version=v`, `update=u`, and `service=svc`.
+Aliases are available: `ctl=c`, `tui=t`, `version=v`, `update=u`, `rule=r`, and `service=svc`.
 
 For one migration release, the old `vmflow -config PATH` foreground form still
 works with a deprecation warning. New scripts and service definitions should use
 `vmflow run -config PATH`.
+
+### Manage rules from the command line
+
+`vmflow rule` manages forwarding rules on a running daemon without opening the
+TUI:
+
+```bash
+vmflow rule list    [-json]
+vmflow rule add     [rule flags] [-dry-run] [-yes] [-json]
+vmflow rule edit    <rule-id> [rule flags] [-dry-run] [-yes] [-json]
+vmflow rule rm      <rule-id> [-dry-run] [-json]
+vmflow rule enable  <rule-id> [-dry-run] [-json]
+vmflow rule disable <rule-id> [-dry-run] [-json]
+```
+
+For example:
+
+```bash
+vmflow rule add -name web -listen-port 8080 -target-address 10.0.0.5 -target-port 80
+vmflow rule edit web -bandwidth 100Mbps -quota-daily 50GB
+vmflow rule disable web
+vmflow rule rm web
+```
+
+`add` takes the whole rule (`vmflow rule add -h` lists bandwidth, quota, and
+source IP flags) and refuses an ID that already exists. `edit` changes only the
+flags it is given; an empty value clears one (`-bandwidth=`). The rule ID may
+come before or after the flags.
+
+Changes go through the daemon's precheck, hot apply, and config write-back path
+(the same one the TUI and MCP write tools use) and require a running daemon
+with authentication and an admin token; connection flags match `vmflow ctl`
+(`-addr`, `-token`, TLS, `-H`). `-dry-run` only prechecks and never applies. A
+non-loopback listen address requires `-yes`, or an interactive confirmation.
+While the daemon is stopped, `vmflow init` still adds rules to the config.
 
 ## Run as a service (boot startup)
 

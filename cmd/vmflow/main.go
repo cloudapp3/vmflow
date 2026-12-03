@@ -78,6 +78,8 @@ func main() {
 		runTUIWithTranslator(args, translator)
 	case "mcp":
 		runMCPWithTranslator(args, translator)
+	case "rule", "r":
+		runRuleWithTranslator(args, translator)
 	case "version", "v":
 		runVersionWithTranslator(args, translator)
 	case "update", "u":
@@ -102,7 +104,7 @@ func routeCLI(args []string) (string, []string) {
 	switch args[0] {
 	case "-h", "--help", "help":
 		return "help", args[1:]
-	case "init", "run", "status", "ctl", "c", "tui", "t", "mcp", "version", "v", "update", "u", "service", "svc", "uninstall", "remove", "rm", initServiceHelperCommand:
+	case "init", "run", "status", "ctl", "c", "tui", "t", "mcp", "rule", "r", "version", "v", "update", "u", "service", "svc", "uninstall", "remove", "rm", initServiceHelperCommand:
 		return args[0], args[1:]
 	default:
 		if strings.HasPrefix(args[0], "-") {

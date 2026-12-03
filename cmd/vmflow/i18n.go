@@ -129,7 +129,7 @@ func loadConfiguredLanguageWith(command string, args []string, resolveDefault fu
 
 func usesManagementProfileConfig(command string) bool {
 	switch command {
-	case "guide", "status", "ctl", "c", "tui", "t", "mcp":
+	case "guide", "status", "ctl", "c", "tui", "t", "mcp", "rule", "r":
 		return true
 	default:
 		return false
