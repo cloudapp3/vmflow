@@ -18,7 +18,7 @@ archives.
 | github.com/clipperhouse/displaywidth | v0.9.0 | MIT |
 | github.com/clipperhouse/stringish | v0.1.1 | MIT |
 | github.com/clipperhouse/uax29/v2 | v2.5.0 | MIT |
-| github.com/cloudapp3/tgbot | v0.1.0 | MIT |
+| github.com/cloudapp3/tgbot | v0.2.1 | MIT |
 | github.com/erikgeiser/coninput | v0.0.0-20211004153227-1c3628e74d0f | MIT |
 | github.com/go-ole/go-ole | v1.2.6 | MIT |
 | github.com/google/jsonschema-go | v0.4.3 | MIT |

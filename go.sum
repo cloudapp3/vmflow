@@ -22,8 +22,8 @@ github.com/clipperhouse/stringish v0.1.1 h1:+NSqMOr3GR6k1FdRhhnXrLfztGzuG+VuFDfa
 github.com/clipperhouse/stringish v0.1.1/go.mod h1:v/WhFtE1q0ovMta2+m+UbpZ+2/HEXNWYXQgCt4hdOzA=
 github.com/clipperhouse/uax29/v2 v2.5.0 h1:x7T0T4eTHDONxFJsL94uKNKPHrclyFI0lm7+w94cO8U=
 github.com/clipperhouse/uax29/v2 v2.5.0/go.mod h1:Wn1g7MK6OoeDT0vL+Q0SQLDz/KpfsVRgg6W7ihQeh4g=
-github.com/cloudapp3/tgbot v0.1.0 h1:dnv6cAT6GFJomTU8NfH5fXCB75I2HaFgtaOk5gWEOn4=
-github.com/cloudapp3/tgbot v0.1.0/go.mod h1:dJgy+41xe2PLW8+jhUoQaTpwYCHVC8NoO68NpXeseP8=
+github.com/cloudapp3/tgbot v0.2.1 h1:9Rpt2lrFCobDEoi/VsqC1lkphSgs90RlHuQLSB3wmQs=
+github.com/cloudapp3/tgbot v0.2.1/go.mod h1:dJgy+41xe2PLW8+jhUoQaTpwYCHVC8NoO68NpXeseP8=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f h1:Y/CXytFA4m6baUTXGLOoWe4PQhGxaX0KpnayAqC48p4=

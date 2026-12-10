@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cloudapp3/vmflow/config"
+	"github.com/cloudapp3/vmflow/controlapi"
 	"github.com/cloudapp3/vmflow/engine"
 	"github.com/cloudapp3/vmflow/internal/i18n"
 	"github.com/cloudapp3/vmflow/internal/statsstore"
@@ -456,4 +458,117 @@ func TestBotControlClientWithoutTokenIsReadOnly(t *testing.T) {
 
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestDoRequestEnforcesTimeoutWithoutTLS(t *testing.T) {
+	if defaultCtlRequestTimeout != 15*time.Second {
+		t.Fatalf("defaultCtlRequestTimeout = %s, want 15s", defaultCtlRequestTimeout)
+	}
+	prev := ctlRequestTimeout
+	ctlRequestTimeout = 60 * time.Millisecond
+	t.Cleanup(func() { ctlRequestTimeout = prev })
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+
+	start := time.Now()
+	_, _, err := doRequest(srv.URL, "secret", controlapi.ClientTLSOptions{}, controlapi.HeaderFlags{}, http.MethodGet, "/v1/session", "")
+	if err == nil {
+		t.Fatal("expected timeout error from stalled control server, got nil")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("doRequest took %s, expected fast timeout", elapsed)
+	}
+}
+
+func TestFormatSummaryHostBracketsIPv6Literals(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{input: "127.0.0.1", want: "127.0.0.1"},
+		{input: "edge.example.com", want: "edge.example.com"},
+		{input: "::", want: "[::]"},
+		{input: "fd00::1", want: "[fd00::1]"},
+		{input: "[2001:db8::10]", want: "[2001:db8::10]"},
+	}
+	for _, tc := range cases {
+		if got := formatSummaryHost(tc.input); got != tc.want {
+			t.Fatalf("formatSummaryHost(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	var buf bytes.Buffer
+	printRuleSummary(&buf, ruleOptions{}, engine.Rule{
+		RuleID:     "v6-web",
+		Protocol:   engine.ProtocolTCP,
+		ListenAddr: "::",
+		ListenPort: 8443,
+		TargetAddr: "2001:db8::10",
+		TargetPort: 443,
+	}, i18n.New("en"))
+	if got := strings.TrimSpace(buf.String()); !strings.Contains(got, "[::]:8443 -> [2001:db8::10]:443") {
+		t.Fatalf("printRuleSummary output = %q, expected bracketed IPv6 endpoints", got)
+	}
+}
+
+func TestRunForwardingRejectsDNSFallbacksChangeOnHotReload(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yaml")
+	initialYAML := "version: 1\ncontrol_port: 0\ndns_fallbacks:\n  - 1.1.1.1:53\nrules: []\n"
+	if err := os.WriteFile(configPath, []byte(initialYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan error, 1)
+	done := make(chan error, 1)
+	var controlAddr string
+	go func() {
+		done <- runForwardingWithReadyAndReporter(ctx, cfg, cfg, configPath, testLogger(), ready, func(info runtimeReadyInfo) {
+			controlAddr = info.ControlAddress
+		})
+	}()
+
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatalf("readiness failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for readiness")
+	}
+
+	updatedYAML := "version: 1\ncontrol_port: 0\ndns_fallbacks: []\nrules: []\n"
+	if err := os.WriteFile(configPath, []byte(updatedYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, body, err := doRequest(controlAddr, "", controlapi.ClientTLSOptions{}, controlapi.HeaderFlags{}, http.MethodPost, "/v1/reload", "")
+	if err != nil {
+		t.Fatalf("reload request failed: %v", err)
+	}
+	if status != http.StatusConflict || !strings.Contains(string(body), "dns_fallbacks") {
+		t.Fatalf("reload status=%d body=%s, want 409 mentioning dns_fallbacks", status, string(body))
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("shutdown failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for shutdown")
+	}
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
@@ -25,6 +26,10 @@ const (
 	udpWriteTimeout        = time.Second
 	udpUploadQueueCapacity = 64
 	udpUploadQueueMaxBytes = udpMaxDatagramSize
+
+	defaultUDPTargetCacheTTL       = 30 * time.Second
+	defaultUDPTargetResolveTimeout = 2 * time.Second
+	defaultUDPTargetRetryCooldown  = 2 * time.Second
 )
 
 type udpRunner struct {
@@ -35,6 +40,18 @@ type udpRunner struct {
 	target    *net.UDPAddr
 	ipMatcher *sourceIPMatcher
 	policyErr error
+
+	dynamicEndpoint  string
+	resolvedTarget   atomic.Pointer[net.UDPAddr]
+	targetExpiresAt  atomic.Int64
+	targetRetryAfter atomic.Int64
+	resolvingTarget  atomic.Bool
+	resolveMu        sync.Mutex
+	targetTTL        time.Duration
+	resolveTimeout   time.Duration
+	retryCooldown    time.Duration
+	now              func() time.Time
+	lookupUDPAddr    func(context.Context, string, string) (*net.UDPAddr, error)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -50,15 +67,16 @@ type udpRunner struct {
 }
 
 type udpSession struct {
-	targetConn *net.UDPConn
-	clientAddr netip.AddrPort
-	lastSeen   atomic.Int64
-	closed     atomic.Bool
-	readUntil  time.Time
-	writeUntil time.Time
-	ctx        context.Context
-	cancel     context.CancelFunc
-	budget     *udpSessionBudget
+	targetConn   *net.UDPConn
+	dialedTarget *net.UDPAddr
+	clientAddr   netip.AddrPort
+	lastSeen     atomic.Int64
+	closed       atomic.Bool
+	readUntil    time.Time
+	writeUntil   time.Time
+	ctx          context.Context
+	cancel       context.CancelFunc
+	budget       *udpSessionBudget
 
 	uploadLimiter   *rateLimiter
 	downloadLimiter *rateLimiter
@@ -109,16 +127,20 @@ func newUDPRunnerWithTrafficAndResolver(rule Rule, collector *Collector, budget 
 		resolver = dnsresolver.New()
 	}
 	return &udpRunner{
-		rule:      rule,
-		stats:     collector.bindRule(rule.RuleID),
-		traffic:   traffic,
-		resolver:  resolver,
-		ipMatcher: matcher,
-		policyErr: policyErr,
-		ctx:       ctx,
-		cancel:    cancel,
-		sessions:  make(map[netip.AddrPort]*udpSession),
-		budget:    budget,
+		rule:           rule,
+		stats:          collector.bindRule(rule.RuleID),
+		traffic:        traffic,
+		resolver:       resolver,
+		ipMatcher:      matcher,
+		policyErr:      policyErr,
+		targetTTL:      defaultUDPTargetCacheTTL,
+		resolveTimeout: defaultUDPTargetResolveTimeout,
+		retryCooldown:  defaultUDPTargetRetryCooldown,
+		now:            time.Now,
+		ctx:            ctx,
+		cancel:         cancel,
+		sessions:       make(map[netip.AddrPort]*udpSession),
+		budget:         budget,
 	}
 }
 
@@ -126,20 +148,44 @@ func (runner *udpRunner) Start() error {
 	if runner.policyErr != nil {
 		return runner.policyErr
 	}
-	listenAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(strings.TrimSpace(runner.rule.ListenAddr), strconv.Itoa(runner.rule.ListenPort)))
+	listenHost := strings.Trim(strings.TrimSpace(runner.rule.ListenAddr), "[]")
+	listenAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(listenHost, strconv.Itoa(runner.rule.ListenPort)))
 	if err != nil {
 		return err
 	}
-	targetAddr, err := runner.resolver.ResolveUDPAddr(runner.ctx, "udp", net.JoinHostPort(strings.TrimSpace(runner.rule.TargetAddr), strconv.Itoa(runner.rule.TargetPort)))
-	if err != nil {
-		return err
+
+	targetHost := strings.Trim(strings.TrimSpace(runner.rule.TargetAddr), "[]")
+	targetEndpoint := net.JoinHostPort(targetHost, strconv.Itoa(runner.rule.TargetPort))
+	var staticTarget *net.UDPAddr
+	if _, parseErr := netip.ParseAddr(targetHost); parseErr == nil {
+		staticTarget, err = net.ResolveUDPAddr("udp", targetEndpoint)
+		if err != nil {
+			return err
+		}
 	}
+
 	conn, err := net.ListenUDP("udp", listenAddr)
 	if err != nil {
 		return err
 	}
-	runner.target = targetAddr
 	runner.ln = conn
+	if staticTarget != nil {
+		runner.target = staticTarget
+		runner.dynamicEndpoint = ""
+	} else {
+		runner.dynamicEndpoint = targetEndpoint
+		if warmErr := runner.refreshDynamicTarget(false); warmErr != nil {
+			slog.Default().Warn(
+				"initial UDP target resolution failed; will retry on incoming traffic",
+				"component", "engine",
+				"protocol", "udp",
+				"rule_id", runner.rule.RuleID,
+				"target", targetEndpoint,
+				"error", warmErr,
+			)
+		}
+	}
+
 	runner.wg.Add(2)
 	go runner.readLoop()
 	go runner.cleanupLoop()
@@ -147,16 +193,146 @@ func (runner *udpRunner) Start() error {
 }
 
 func (runner *udpRunner) Stop() {
-	runner.cancel()
-	if runner.ln != nil {
-		_ = runner.ln.Close()
-	}
 	runner.mu.Lock()
+	runner.cancel()
 	for key, session := range runner.sessions {
 		runner.closeSessionLocked(key, session)
 	}
 	runner.mu.Unlock()
+	if runner.ln != nil {
+		_ = runner.ln.Close()
+	}
 	runner.wg.Wait()
+}
+
+func (runner *udpRunner) nowTime() time.Time {
+	if runner.now != nil {
+		return runner.now()
+	}
+	return time.Now()
+}
+
+func (runner *udpRunner) effectiveTargetTTL() time.Duration {
+	if runner.targetTTL > 0 {
+		return runner.targetTTL
+	}
+	return defaultUDPTargetCacheTTL
+}
+
+func (runner *udpRunner) effectiveResolveTimeout() time.Duration {
+	if runner.resolveTimeout > 0 {
+		return runner.resolveTimeout
+	}
+	return defaultUDPTargetResolveTimeout
+}
+
+func (runner *udpRunner) effectiveRetryCooldown() time.Duration {
+	if runner.retryCooldown > 0 {
+		return runner.retryCooldown
+	}
+	return defaultUDPTargetRetryCooldown
+}
+
+func (runner *udpRunner) lookupTarget(ctx context.Context, network, endpoint string) (*net.UDPAddr, error) {
+	if runner.lookupUDPAddr != nil {
+		return runner.lookupUDPAddr(ctx, network, endpoint)
+	}
+	return runner.resolver.ResolveUDPAddr(ctx, network, endpoint)
+}
+
+func (runner *udpRunner) currentTargetAddr() *net.UDPAddr {
+	if runner.dynamicEndpoint == "" {
+		return runner.target
+	}
+	nowNano := runner.nowTime().UnixNano()
+	if cached := runner.resolvedTarget.Load(); cached != nil {
+		if nowNano >= runner.targetExpiresAt.Load() && nowNano >= runner.targetRetryAfter.Load() {
+			runner.triggerAsyncTargetRefresh()
+		}
+		return cached
+	}
+	if nowNano < runner.targetRetryAfter.Load() {
+		return nil
+	}
+	_ = runner.refreshDynamicTarget(true)
+	return runner.resolvedTarget.Load()
+}
+
+func (runner *udpRunner) triggerAsyncTargetRefresh() {
+	if !runner.resolvingTarget.CompareAndSwap(false, true) {
+		return
+	}
+	runner.mu.Lock()
+	if runner.ctx.Err() != nil {
+		runner.mu.Unlock()
+		runner.resolvingTarget.Store(false)
+		return
+	}
+	runner.wg.Add(1)
+	runner.mu.Unlock()
+
+	go func() {
+		defer runner.wg.Done()
+		defer runner.resolvingTarget.Store(false)
+		_ = runner.refreshDynamicTarget(true)
+	}()
+}
+
+func (runner *udpRunner) refreshDynamicTarget(applyCooldown bool) error {
+	runner.resolveMu.Lock()
+	defer runner.resolveMu.Unlock()
+
+	now := runner.nowTime()
+	if cached := runner.resolvedTarget.Load(); cached != nil && now.UnixNano() < runner.targetExpiresAt.Load() {
+		return nil
+	}
+	resolveCtx, cancel := context.WithTimeout(runner.ctx, runner.effectiveResolveTimeout())
+	resolved, err := runner.lookupTarget(resolveCtx, "udp", runner.dynamicEndpoint)
+	cancel()
+	finishNow := runner.nowTime()
+	if err != nil || resolved == nil {
+		if applyCooldown {
+			runner.targetRetryAfter.Store(finishNow.Add(runner.effectiveRetryCooldown()).UnixNano())
+		}
+		if err == nil {
+			err = errors.New("resolved nil UDP target")
+		}
+		return err
+	}
+	cloned := cloneUDPAddr(resolved)
+	previous := runner.resolvedTarget.Swap(cloned)
+	runner.targetExpiresAt.Store(finishNow.Add(runner.effectiveTargetTTL()).UnixNano())
+	runner.targetRetryAfter.Store(0)
+	if previous != nil && !udpAddrEqual(previous, cloned) {
+		runner.evictStaleTargetSessions(cloned)
+	}
+	return nil
+}
+
+func (runner *udpRunner) evictStaleTargetSessions(activeTarget *net.UDPAddr) {
+	runner.mu.Lock()
+	for key, session := range runner.sessions {
+		if session.dialedTarget != nil && !udpAddrEqual(session.dialedTarget, activeTarget) {
+			runner.closeSessionLocked(key, session)
+		}
+	}
+	runner.mu.Unlock()
+}
+
+func cloneUDPAddr(addr *net.UDPAddr) *net.UDPAddr {
+	if addr == nil {
+		return nil
+	}
+	ipCopy := make(net.IP, len(addr.IP))
+	copy(ipCopy, addr.IP)
+	return &net.UDPAddr{IP: ipCopy, Port: addr.Port, Zone: addr.Zone}
+}
+
+func udpAddrEqual(left, right *net.UDPAddr) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.Port == right.Port && left.Zone == right.Zone && left.IP.Equal(right.IP)
 }
 
 func (runner *udpRunner) readLoop() {
@@ -189,11 +365,22 @@ func (runner *udpRunner) handlePacket(clientAddr netip.AddrPort, payload []byte)
 		runner.stats.addQuotaRejectedBytes(int64(len(payload)))
 		return
 	}
+	targetAddr := runner.currentTargetAddr()
 	key := clientAddr
-	now := time.Now().UnixNano()
+	now := runner.nowTime().UnixNano()
 
 	runner.mu.Lock()
+	if runner.dynamicEndpoint != "" {
+		if latest := runner.resolvedTarget.Load(); latest != nil {
+			targetAddr = latest
+		}
+	}
 	session, ok := runner.sessions[key]
+	if ok && session.dialedTarget != nil && targetAddr != nil && !udpAddrEqual(session.dialedTarget, targetAddr) {
+		runner.closeSessionLocked(key, session)
+		session = nil
+		ok = false
+	}
 	if !ok {
 		select {
 		case <-runner.ctx.Done():
@@ -206,7 +393,12 @@ func (runner *udpRunner) handlePacket(clientAddr netip.AddrPort, payload []byte)
 			runner.mu.Unlock()
 			return
 		}
-		targetConn, err := net.DialUDP("udp", nil, runner.target)
+		if targetAddr == nil {
+			runner.budget.release()
+			runner.mu.Unlock()
+			return
+		}
+		targetConn, err := net.DialUDP("udp", nil, targetAddr)
 		if err != nil {
 			runner.budget.release()
 			runner.mu.Unlock()
@@ -214,11 +406,12 @@ func (runner *udpRunner) handlePacket(clientAddr netip.AddrPort, payload []byte)
 		}
 		sessionCtx, sessionCancel := context.WithCancel(runner.ctx)
 		session = &udpSession{
-			targetConn: targetConn,
-			clientAddr: clientAddr,
-			ctx:        sessionCtx,
-			cancel:     sessionCancel,
-			budget:     runner.budget,
+			targetConn:   targetConn,
+			dialedTarget: targetAddr,
+			clientAddr:   clientAddr,
+			ctx:          sessionCtx,
+			cancel:       sessionCancel,
+			budget:       runner.budget,
 		}
 		if runner.rule.SpeedLimit > 0 {
 			session.uploadLimiter = newRateLimiter(runner.rule.SpeedLimit)
@@ -336,7 +529,7 @@ func (runner *udpRunner) uploadLoop(key netip.AddrPort, session *udpSession) {
 				reservation.finish(int64(len(payload)))
 			}
 			runner.stats.addUpload(int64(len(payload)))
-			session.lastSeen.Store(time.Now().UnixNano())
+			session.lastSeen.Store(runner.nowTime().UnixNano())
 			session.queuedBytes.Add(-packet.accountedBytes)
 			releaseUDPQueuedPacket(packet)
 		}
@@ -477,7 +670,7 @@ func (runner *udpRunner) readFromTarget(key netip.AddrPort, session *udpSession)
 			reservation.finish(int64(n))
 		}
 		runner.stats.addDownload(int64(n))
-		session.lastSeen.Store(time.Now().UnixNano())
+		session.lastSeen.Store(runner.nowTime().UnixNano())
 		session.pendingDownload.Add(-1)
 	}
 }
@@ -535,7 +728,7 @@ func (runner *udpRunner) cleanupLoop() {
 }
 
 func (runner *udpRunner) cleanupIdleSessions(ttl time.Duration) {
-	deadline := time.Now().Add(-ttl).UnixNano()
+	deadline := runner.nowTime().Add(-ttl).UnixNano()
 	runner.mu.Lock()
 	for key, session := range runner.sessions {
 		if session.queuedBytes.Load() > 0 || session.pendingDownload.Load() > 0 {

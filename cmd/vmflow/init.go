@@ -205,7 +205,7 @@ func executeInit(options initOptions, input io.Reader, output io.Writer) (initRe
 	}
 	targetResolver := options.resolveTarget
 	if targetResolver == nil {
-		configuredResolver := dnsresolver.New()
+		configuredResolver := dnsresolver.NewWithFallbacks(cfg.EffectiveDNSFallbacks())
 		targetResolver = func(host string) error {
 			return resolveInitTargetHostnameWith(configuredResolver, host)
 		}
@@ -396,12 +396,22 @@ func printInitConfigReady(output io.Writer, result initResult, saved config.File
 	fmt.Fprintln(output, translator.Tf("cli.output.config_scope", translator.T("cli.output.config_scope.user")))
 	fmt.Fprintln(output, translator.Tf("cli.output.config", result.ConfigPath))
 	fmt.Fprintln(output, translator.Tf("cli.init.language_summary", saved.Language))
-	fmt.Fprintln(output, translator.Tf("cli.init.rule_summary", result.Rule.RuleID, result.Rule.Protocol, result.Rule.ListenAddr, result.Rule.ListenPort, result.Rule.TargetAddr, result.Rule.TargetPort))
+	fmt.Fprintln(output, translator.Tf("cli.init.rule_summary", result.Rule.RuleID, result.Rule.Protocol, formatSummaryHost(result.Rule.ListenAddr), result.Rule.ListenPort, formatSummaryHost(result.Rule.TargetAddr), result.Rule.TargetPort))
 	if result.ProfilePath != "" {
 		fmt.Fprintln(output, translator.Tf("cli.init.management_profile", result.ProfilePath))
 	} else if !saved.Auth.Enabled {
 		fmt.Fprintln(output, translator.T("cli.init.management_read_only"))
 	}
+}
+
+// formatSummaryHost brackets bare IPv6 literals so "%s:%d" summary templates
+// format IPv6 endpoints unambiguously without altering IPv4 or hostnames.
+func formatSummaryHost(addr string) string {
+	cleaned := strings.Trim(strings.TrimSpace(addr), "[]")
+	if strings.Contains(cleaned, ":") {
+		return "[" + cleaned + "]"
+	}
+	return cleaned
 }
 
 func resolveInitDestination(options initOptions, reader *bufio.Reader, output io.Writer, translator *i18n.Translator) (initRunMode, service.InstallPlan, string, appdirs.Scope, error) {

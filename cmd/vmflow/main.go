@@ -22,6 +22,7 @@ import (
 	"github.com/cloudapp3/vmflow/bot"
 	"github.com/cloudapp3/vmflow/config"
 	"github.com/cloudapp3/vmflow/controlapi"
+	"github.com/cloudapp3/vmflow/dnsresolver"
 	"github.com/cloudapp3/vmflow/engine"
 	"github.com/cloudapp3/vmflow/internal/appdirs"
 	"github.com/cloudapp3/vmflow/internal/i18n"
@@ -292,7 +293,11 @@ func runForwardingWithReadyAndReporter(ctx context.Context, cfg, startupConfig c
 			return fmt.Errorf("initialize quota state: %w", err)
 		}
 	}
-	manager := engine.NewManagerWithOptions(collector, engine.ManagerOptions{UDPMaxSessions: cfg.UDPMaxSessions, QuotaLedger: quotaLedger})
+	manager := engine.NewManagerWithOptions(collector, engine.ManagerOptions{
+		UDPMaxSessions: cfg.UDPMaxSessions,
+		QuotaLedger:    quotaLedger,
+		Resolver:       dnsresolver.NewWithFallbacks(cfg.EffectiveDNSFallbacks()),
+	})
 
 	var statsStore *statsstore.Store
 	if cfg.Stats.Persist {
@@ -681,8 +686,12 @@ func runCtlWithTranslator(args []string, translator *i18n.Translator) {
 	fmt.Print(string(body))
 }
 
+const defaultCtlRequestTimeout = 15 * time.Second
+
+var ctlRequestTimeout = defaultCtlRequestTimeout
+
 func doRequest(baseURL, token string, tlsOpts controlapi.ClientTLSOptions, headers controlapi.HeaderFlags, method, path, body string) (int, []byte, error) {
-	hc, err := controlapi.NewHTTPClient(tlsOpts, 0)
+	hc, err := controlapi.NewHTTPClient(tlsOpts, ctlRequestTimeout)
 	if err != nil {
 		return 0, nil, err
 	}

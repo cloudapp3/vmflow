@@ -290,6 +290,9 @@ func (runtime *Runtime) restartRequiredFields(next config.File) []string {
 	if !reflect.DeepEqual(current.Stats, next.Stats) {
 		fields = append(fields, "stats")
 	}
+	if !reflect.DeepEqual(current.EffectiveDNSFallbacks(), next.EffectiveDNSFallbacks()) {
+		fields = append(fields, "dns_fallbacks")
+	}
 	return fields
 }
 

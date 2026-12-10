@@ -794,3 +794,242 @@ func waitForUDPQueuedBytes(t *testing.T, session *udpSession, want int64) {
 	}
 	t.Fatalf("UDP queued bytes did not reach %d; got %d", want, session.queuedBytes.Load())
 }
+
+func TestUDPRunnerStartsWhenTargetHostnameTemporarilyUnresolvableAndRecovers(t *testing.T) {
+	target, stopTarget := startUDPEchoTarget(t)
+	defer stopTarget()
+
+	var dnsHealthy atomic.Bool
+	rule := Rule{
+		RuleID:     "udp-boot-dns-recovery",
+		Name:       "udp-boot-dns-recovery",
+		Protocol:   ProtocolUDP,
+		ListenAddr: "127.0.0.1",
+		ListenPort: 0,
+		TargetAddr: "ddns-boot.example.internal",
+		TargetPort: target.Port,
+		Enabled:    true,
+	}
+	collector := NewCollector()
+	runner := newUDPRunner(rule, collector).(*udpRunner)
+	runner.retryCooldown = 20 * time.Millisecond
+	runner.lookupUDPAddr = func(_ context.Context, _, _ string) (*net.UDPAddr, error) {
+		if !dnsHealthy.Load() {
+			return nil, errors.New("temporary boot DNS failure")
+		}
+		return cloneUDPAddr(target), nil
+	}
+
+	// Start must succeed even though DNS is unavailable at boot.
+	if err := runner.Start(); err != nil {
+		t.Fatalf("Start failed during temporary DNS outage: %v", err)
+	}
+	defer runner.Stop()
+
+	client := listenUDPClient(t)
+	defer client.Close()
+	forwardAddr := runner.ln.LocalAddr().(*net.UDPAddr).AddrPort()
+
+	// Packet sent while DNS is still down is dropped safely without crashing.
+	if _, err := client.WriteToUDPAddrPort([]byte("before-dns"), forwardAddr); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	// Once DNS recovers, forwarding works without restarting the rule or daemon.
+	dnsHealthy.Store(true)
+	payload := []byte("after-dns-recovery")
+	if _, err := client.WriteToUDPAddrPort(payload, forwardAddr); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	n, _, err := client.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("read echoed payload after DNS recovery: %v", err)
+	}
+	if got := string(buf[:n]); got != string(payload) {
+		t.Fatalf("echoed payload = %q, want %q", got, payload)
+	}
+}
+
+func TestUDPRunnerRefreshesDDNSTargetAndMigratesActiveSession(t *testing.T) {
+	targetA, stopA := startTaggedUDPEchoTarget(t, "A:")
+	defer stopA()
+	targetB, stopB := startTaggedUDPEchoTarget(t, "B:")
+	defer stopB()
+
+	var nowNano atomic.Int64
+	baseTime := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	nowNano.Store(baseTime.UnixNano())
+
+	var activeTarget atomic.Pointer[net.UDPAddr]
+	activeTarget.Store(targetA)
+
+	rule := Rule{
+		RuleID:     "udp-ddns-cutover",
+		Name:       "udp-ddns-cutover",
+		Protocol:   ProtocolUDP,
+		ListenAddr: "127.0.0.1",
+		ListenPort: 0,
+		TargetAddr: "ddns.example.internal",
+		TargetPort: targetA.Port,
+		Enabled:    true,
+	}
+	runner := newUDPRunner(rule, NewCollector()).(*udpRunner)
+	runner.targetTTL = 30 * time.Second
+	runner.now = func() time.Time { return time.Unix(0, nowNano.Load()) }
+	runner.lookupUDPAddr = func(_ context.Context, _, _ string) (*net.UDPAddr, error) {
+		return cloneUDPAddr(activeTarget.Load()), nil
+	}
+	if err := runner.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer runner.Stop()
+
+	// Single persistent client socket simulates a long-lived WireGuard/QUIC peer.
+	client := listenUDPClient(t)
+	defer client.Close()
+	forwardAddr := runner.ln.LocalAddr().(*net.UDPAddr).AddrPort()
+
+	exchange := func(msg string) string {
+		t.Helper()
+		if _, err := client.WriteToUDPAddrPort([]byte(msg), forwardAddr); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 64)
+		n, _, err := client.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			t.Fatalf("read UDP response: %v", err)
+		}
+		return string(buf[:n])
+	}
+
+	if got := exchange("ping"); got != "A:ping" {
+		t.Fatalf("initial response = %q, want A:ping", got)
+	}
+
+	// DDNS record flips to targetB and TTL expires.
+	activeTarget.Store(targetB)
+	nowNano.Store(baseTime.Add(31 * time.Second).UnixNano())
+
+	// Trigger background refresh and verify the persistent peer cuts over to B.
+	// An in-flight datagram sent to A while its socket is being torn down on
+	// cutover may time out once before the replacement session to B is dialed.
+	deadline := time.Now().Add(2 * time.Second)
+	migrated := false
+	for time.Now().Before(deadline) {
+		if _, err := client.WriteToUDPAddrPort([]byte("ping"), forwardAddr); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 64)
+		n, _, err := client.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				continue
+			}
+			t.Fatalf("read UDP response during cutover: %v", err)
+		}
+		if string(buf[:n]) == "B:ping" {
+			migrated = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !migrated {
+		t.Fatal("active UDP session did not migrate to updated DDNS target B")
+	}
+}
+
+func TestUDPRunnerRetainsLastKnownGoodTargetDuringTransientDNSFailure(t *testing.T) {
+	target, stopTarget := startTaggedUDPEchoTarget(t, "OK:")
+	defer stopTarget()
+
+	var nowNano atomic.Int64
+	baseTime := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	nowNano.Store(baseTime.UnixNano())
+
+	var failDNS atomic.Bool
+	rule := Rule{
+		RuleID:     "udp-stale-on-error",
+		Name:       "udp-stale-on-error",
+		Protocol:   ProtocolUDP,
+		ListenAddr: "127.0.0.1",
+		ListenPort: 0,
+		TargetAddr: "resilient.example.internal",
+		TargetPort: target.Port,
+		Enabled:    true,
+	}
+	runner := newUDPRunner(rule, NewCollector()).(*udpRunner)
+	runner.targetTTL = 10 * time.Second
+	runner.now = func() time.Time { return time.Unix(0, nowNano.Load()) }
+	runner.lookupUDPAddr = func(_ context.Context, _, _ string) (*net.UDPAddr, error) {
+		if failDNS.Load() {
+			return nil, errors.New("upstream DNS timeout")
+		}
+		return cloneUDPAddr(target), nil
+	}
+	if err := runner.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer runner.Stop()
+
+	failDNS.Store(true)
+	nowNano.Store(baseTime.Add(20 * time.Second).UnixNano())
+
+	client := listenUDPClient(t)
+	defer client.Close()
+	forwardAddr := runner.ln.LocalAddr().(*net.UDPAddr).AddrPort()
+	if _, err := client.WriteToUDPAddrPort([]byte("still-alive"), forwardAddr); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	n, _, err := client.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("read echoed payload during DNS outage: %v", err)
+	}
+	if got := string(buf[:n]); got != "OK:still-alive" {
+		t.Fatalf("response = %q, want OK:still-alive", got)
+	}
+}
+
+func startTaggedUDPEchoTarget(t *testing.T, prefix string) (*net.UDPAddr, func()) {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("listen tagged UDP echo target: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 64*1024)
+		for {
+			n, addr, err := conn.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			reply := append([]byte(prefix), buf[:n]...)
+			if _, err := conn.WriteToUDPAddrPort(reply, addr); err != nil {
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return conn.LocalAddr().(*net.UDPAddr), func() {
+		once.Do(func() {
+			_ = conn.Close()
+			<-done
+		})
+	}
+}

@@ -3,6 +3,15 @@ language: en # CLI/TUI language: en or zh-CN
 control_port: 19090 # internal management always binds to 127.0.0.1
 udp_max_sessions: 256 # total active UDP sessions across all rules; 0 = default 256; maximum 4096
 
+# Optional DNS fallback resolvers tried in order when the OS resolver times out
+# or fails on network errors (definitive NXDOMAIN never triggers fallback).
+# Omitting dns_fallbacks uses ["223.5.5.5:53", "119.29.29.29:53"]; set [] to use
+# only system DNS, or specify overseas resolvers such as 1.1.1.1 / 8.8.8.8 (bare
+# IPv4/IPv6 literals default to port 53; changing dns_fallbacks requires restart).
+# dns_fallbacks:
+#   - 1.1.1.1:53
+#   - 8.8.8.8:53
+
 log:
   level: info
   format: text # text or json

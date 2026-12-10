@@ -74,7 +74,7 @@ func CheckConfig(cfg config.File, running []engine.Rule, opts Options) Result {
 		seen:             make(map[string]struct{}, len(cfg.Rules)),
 		endpoints:        newEndpointIndex(),
 		runningEndpoints: indexRunningEndpoints(running),
-		resolver:         dnsresolver.New(),
+		resolver:         dnsresolver.NewWithFallbacks(cfg.EffectiveDNSFallbacks()),
 	}
 	checker.checkUnknownFields()
 	checker.checkRules()

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/cloudapp3/vmflow/controlapi"
 )
@@ -59,7 +60,7 @@ func main() {
 }
 
 func doRequest(baseURL, token string, tlsOpts controlapi.ClientTLSOptions, headers controlapi.HeaderFlags, method, path string) (int, []byte, error) {
-	hc, err := controlapi.NewHTTPClient(tlsOpts, 0)
+	hc, err := controlapi.NewHTTPClient(tlsOpts, 15*time.Second)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/cloudapp3/vmflow/config"
 	"github.com/cloudapp3/vmflow/controlapi"
+	"github.com/cloudapp3/vmflow/dnsresolver"
 	"github.com/cloudapp3/vmflow/engine"
 	"github.com/cloudapp3/vmflow/internal/logging"
 	"github.com/cloudapp3/vmflow/internal/statsstore"
@@ -76,7 +77,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	manager := engine.NewManagerWithOptions(engine.NewCollector(), engine.ManagerOptions{UDPMaxSessions: cfg.UDPMaxSessions, QuotaLedger: quotaLedger})
+	manager := engine.NewManagerWithOptions(engine.NewCollector(), engine.ManagerOptions{
+		UDPMaxSessions: cfg.UDPMaxSessions,
+		QuotaLedger:    quotaLedger,
+		Resolver:       dnsresolver.NewWithFallbacks(cfg.EffectiveDNSFallbacks()),
+	})
 	metricsCollector := metrics.New(manager)
 	result := manager.ApplySnapshot(cfg.Rules, engine.ApplySnapshotOptions{ReplaceAll: true})
 	metricsCollector.ObserveApplyResult(result)

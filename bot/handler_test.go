@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,6 +95,16 @@ func newFakeTelegramServer(t *testing.T, recorder *telegramRecorder) *httptest.S
 		recorder.calls = append(recorder.calls, telegramCall{method: method, body: body})
 		fail := method == recorder.failMethod
 		recorder.mu.Unlock()
+		if method == "sendMessage" {
+			if parseErr := validateTelegramMessageEntities(body); parseErr != nil {
+				writeTestJSON(w, http.StatusBadRequest, map[string]any{
+					"ok":          false,
+					"error_code":  400,
+					"description": "Bad Request: can't parse entities: " + parseErr.Error(),
+				})
+				return
+			}
+		}
 		if fail {
 			writeTestJSON(w, http.StatusBadRequest, map[string]any{
 				"ok":          false,
@@ -528,6 +539,9 @@ func TestBuildRuleMessagesSplitsAtTelegramLimit(t *testing.T) {
 		if strings.Contains(chunk, "```") {
 			t.Fatalf("chunk %d unexpectedly uses Markdown fencing", i)
 		}
+		if !strings.Contains(chunk, "[2001:db8::1234]:") {
+			t.Fatalf("chunk %d missing bracketed IPv6 listen endpoint:\n%s", i, chunk)
+		}
 		if !strings.HasPrefix(chunk, "Forwarding Rules\n") {
 			t.Fatalf("chunk %d missing repeated header", i)
 		}
@@ -576,5 +590,188 @@ func TestSendRuleMessagesReturnsTelegramError(t *testing.T) {
 	err := b.sendRuleMessages(context.Background(), 42, []string{"Forwarding Rules"})
 	if err == nil || !strings.Contains(err.Error(), "send rules chunk 1/1") {
 		t.Fatalf("sendRuleMessages error = %v", err)
+	}
+}
+
+func validateTelegramMessageEntities(body map[string]any) error {
+	mode, _ := body["parse_mode"].(string)
+	text, _ := body["text"].(string)
+	switch mode {
+	case "":
+		return nil
+	case "HTML":
+		var stack []string
+		for i := 0; i < len(text); i++ {
+			switch text[i] {
+			case '<':
+				end := strings.IndexByte(text[i:], '>')
+				if end < 0 {
+					return fmt.Errorf("unclosed '<' at offset %d", i)
+				}
+				tag := text[i+1 : i+end]
+				closing := strings.HasPrefix(tag, "/")
+				name := strings.TrimPrefix(tag, "/")
+				switch name {
+				case "b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "code", "pre":
+				default:
+					return fmt.Errorf("unsupported or unescaped HTML tag <%s>", tag)
+				}
+				if closing {
+					if len(stack) == 0 || stack[len(stack)-1] != name {
+						return fmt.Errorf("mismatched closing tag </%s>", name)
+					}
+					stack = stack[:len(stack)-1]
+				} else {
+					stack = append(stack, name)
+				}
+				i += end
+			case '>':
+				return fmt.Errorf("unescaped '>' at offset %d", i)
+			case '&':
+				semi := strings.IndexByte(text[i:], ';')
+				if semi <= 1 || semi > 10 {
+					return fmt.Errorf("unescaped '&' at offset %d", i)
+				}
+				entity := text[i+1 : i+semi]
+				switch entity {
+				case "lt", "gt", "amp", "quot", "#39", "#34":
+				default:
+					return fmt.Errorf("unsupported HTML entity &%s;", entity)
+				}
+				i += semi
+			}
+		}
+		if len(stack) > 0 {
+			return fmt.Errorf("unclosed HTML tag <%s>", stack[len(stack)-1])
+		}
+		return nil
+	case "Markdown":
+		inCode := false
+		underscores, asterisks := 0, 0
+		for i := 0; i < len(text); i++ {
+			switch text[i] {
+			case '`':
+				inCode = !inCode
+			case '_':
+				if !inCode {
+					underscores++
+				}
+			case '*':
+				if !inCode {
+					asterisks++
+				}
+			}
+		}
+		if inCode || underscores%2 != 0 || asterisks%2 != 0 {
+			return fmt.Errorf("unbalanced legacy Markdown entities (code=%v _=%d *=%d)", inCode, underscores, asterisks)
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func TestHandleStartAndStatusSendValidFormattedMessages(t *testing.T) {
+	const chatID int64 = 1001
+	recorder := &telegramRecorder{}
+	srv := newFakeTelegramServer(t, recorder)
+	defer srv.Close()
+
+	mgr := engine.NewManager(engine.NewCollector())
+	defer mgr.StopAll()
+
+	b := &Bot{
+		bot:     newTestTelegramBot(t, srv.URL),
+		manager: mgr,
+		chatID:  chatID,
+	}
+	if err := b.handleStart(context.Background(), commandContext(chatID, "/start")); err != nil {
+		t.Fatalf("handleStart failed entity validation: %v", err)
+	}
+	if err := b.handleStatus(context.Background(), commandContext(chatID, "/status")); err != nil {
+		t.Fatalf("handleStatus failed entity validation: %v", err)
+	}
+	sends := recorder.callsFor("sendMessage")
+	if len(sends) != 2 {
+		t.Fatalf("sendMessage count = %d, want 2", len(sends))
+	}
+	startText, _ := sends[0].body["text"].(string)
+	if !strings.Contains(startText, "/start_rule") || !strings.Contains(startText, "bot_control_token") {
+		t.Fatalf("unexpected /start body: %s", startText)
+	}
+}
+
+func TestHandleDetailEscapesSpecialCharsAndFormatsIPv6(t *testing.T) {
+	const chatID int64 = 1002
+	recorder := &telegramRecorder{}
+	srv := newFakeTelegramServer(t, recorder)
+	defer srv.Close()
+
+	mgr := engine.NewManager(engine.NewCollector())
+	defer mgr.StopAll()
+
+	// Start a real loopback rule whose metadata carries underscores, HTML chars, and IPv6 target.
+	rule := engine.Rule{
+		RuleID:     "hk_relay_1",
+		Name:       "hk_edge_<prod>&main*",
+		Protocol:   engine.ProtocolTCP,
+		ListenAddr: "::1",
+		ListenPort: 0,
+		TargetAddr: "2001:db8::88",
+		TargetPort: 443,
+		Enabled:    true,
+	}
+	// ListenPort must be 1..65535 for Rule.Validate; grab an ephemeral port.
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		// Fall back to IPv4 listener if IPv6 loopback is disabled in container,
+		// while still testing IPv6 formatting on TargetAddr and formatRuleDetail.
+		ln4, err4 := net.Listen("tcp", "127.0.0.1:0")
+		if err4 != nil {
+			t.Fatal(err4)
+		}
+		rule.ListenAddr = "127.0.0.1"
+		rule.ListenPort = ln4.Addr().(*net.TCPAddr).Port
+		_ = ln4.Close()
+	} else {
+		rule.ListenPort = ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+	}
+	if err := mgr.StartRule(rule); err != nil {
+		t.Fatalf("StartRule: %v", err)
+	}
+
+	b := &Bot{
+		bot:     newTestTelegramBot(t, srv.URL),
+		manager: mgr,
+		chatID:  chatID,
+	}
+	if err := b.handleDetail(context.Background(), commandContext(chatID, "/detail hk_relay_1")); err != nil {
+		t.Fatalf("handleDetail failed Telegram entity validation: %v", err)
+	}
+	sends := recorder.callsFor("sendMessage")
+	if len(sends) != 1 {
+		t.Fatalf("sendMessage count = %d, want 1", len(sends))
+	}
+	detailText, _ := sends[0].body["text"].(string)
+	if !strings.Contains(detailText, "[2001:db8::88]:443") {
+		t.Fatalf("detail missing bracketed IPv6 target:\n%s", detailText)
+	}
+	if !strings.Contains(detailText, "hk_edge_&lt;prod&gt;&amp;main*") {
+		t.Fatalf("detail did not HTML-escape rule name:\n%s", detailText)
+	}
+
+	// Direct unit check on ListenAddr IPv6 formatting as well.
+	direct := formatRuleDetail(engine.Rule{
+		RuleID:     "v6_rule",
+		Name:       "v6_name",
+		Protocol:   engine.ProtocolUDP,
+		ListenAddr: "2001:db8::1",
+		ListenPort: 51820,
+		TargetAddr: "[2001:db8::2]",
+		TargetPort: 51820,
+	}, engine.TrafficSnapshot{RuleID: "v6_rule"})
+	if !strings.Contains(direct, "Listen: [2001:db8::1]:51820") || !strings.Contains(direct, "Target: [2001:db8::2]:51820") {
+		t.Fatalf("IPv6 endpoints not normalized:\n%s", direct)
 	}
 }

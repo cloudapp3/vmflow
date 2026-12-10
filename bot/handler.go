@@ -6,7 +6,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -76,24 +79,22 @@ func (b *Bot) handleStart(ctx context.Context, c *ext.Context) error {
 		return b.rejectChat(ctx, c)
 	}
 
-	text := `*vmflow* - L4 Port Forwarding Engine
-
-Commands:
-/status - View running status
-/rules - List all rules
-/detail <id> - Rule detail
-/reload - Reload configuration from disk
-/stop <id> - Disable a rule (persists to config)
-/start_rule <id> - Enable a rule (persists to config)
-/toggle <id> - Toggle a rule
-
-Write commands require bot_control_token (admin).`
+	text := "<b>vmflow</b> - L4 Port Forwarding Engine\n\n" +
+		"Commands:\n" +
+		"/status - View running status\n" +
+		"/rules - List all rules\n" +
+		"/detail &lt;id&gt; - Rule detail\n" +
+		"/reload - Reload configuration from disk\n" +
+		"/stop &lt;id&gt; - Disable a rule (persists to config)\n" +
+		"/start_rule &lt;id&gt; - Enable a rule (persists to config)\n" +
+		"/toggle &lt;id&gt; - Toggle a rule\n\n" +
+		"Write commands require <code>bot_control_token</code> (admin)."
 
 	msg := c.EffectiveMessage()
 	_, err := b.bot.SendMessage(ctx, &tg.SendMessageParams{
 		ChatID:    msg.Chat.ID,
 		Text:      text,
-		ParseMode: "Markdown",
+		ParseMode: "HTML",
 	})
 	return err
 }
@@ -119,7 +120,7 @@ func (b *Bot) handleStatus(ctx context.Context, c *ext.Context) error {
 	}
 
 	text := fmt.Sprintf(
-		"*vmflow Status*\n\nRunning: %d rules\nConnections: %d\nUpload: %s\nDownload: %s",
+		"<b>vmflow Status</b>\n\nRunning: %d rules\nConnections: %d\nUpload: %s\nDownload: %s",
 		len(rules),
 		totalConns,
 		formatBytes(totalUp),
@@ -130,7 +131,7 @@ func (b *Bot) handleStatus(ctx context.Context, c *ext.Context) error {
 	_, err := b.bot.SendMessage(ctx, &tg.SendMessageParams{
 		ChatID:    msg.Chat.ID,
 		Text:      text,
-		ParseMode: "Markdown",
+		ParseMode: "HTML",
 	})
 	return err
 }
@@ -194,7 +195,7 @@ func (b *Bot) handleDetail(ctx context.Context, c *ext.Context) error {
 	_, err := b.bot.SendMessage(ctx, &tg.SendMessageParams{
 		ChatID:    msg.Chat.ID,
 		Text:      text,
-		ParseMode: "Markdown",
+		ParseMode: "HTML",
 	})
 	return err
 }
@@ -613,6 +614,11 @@ func controlErrorMessage(err error) string {
 
 // ── Format Helpers ─────────────────────────────────────────────────
 
+func formatBotEndpoint(addr string, port int) string {
+	host := strings.Trim(strings.TrimSpace(addr), "[]")
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
 func formatBytes(n int64) string {
 	const (
 		KB = 1024
@@ -651,19 +657,19 @@ func maxConnStr(n int) string {
 func formatRuleDetail(rule engine.Rule, snap engine.TrafficSnapshot) string {
 	var text strings.Builder
 	fmt.Fprintf(&text,
-		"*Rule Detail*\n\n"+
-			"ID: `%s`\n"+
+		"<b>Rule Detail</b>\n\n"+
+			"ID: <code>%s</code>\n"+
 			"Name: %s\n"+
 			"Protocol: %s\n"+
-			"Listen: %s:%d\n"+
-			"Target: %s:%d\n"+
+			"Listen: %s\n"+
+			"Target: %s\n"+
 			"Speed Limit: %s\n"+
 			"Max Conns: %s\n",
-		rule.RuleID,
-		rule.Name,
-		strings.ToUpper(string(rule.Protocol)),
-		rule.ListenAddr, rule.ListenPort,
-		rule.TargetAddr, rule.TargetPort,
+		html.EscapeString(rule.RuleID),
+		html.EscapeString(rule.Name),
+		html.EscapeString(strings.ToUpper(string(rule.Protocol))),
+		html.EscapeString(formatBotEndpoint(rule.ListenAddr, rule.ListenPort)),
+		html.EscapeString(formatBotEndpoint(rule.TargetAddr, rule.TargetPort)),
 		speedLimitStr(rule.SpeedLimit),
 		maxConnStr(rule.MaxConn),
 	)
@@ -674,10 +680,13 @@ func formatRuleDetail(rule engine.Rule, snap engine.TrafficSnapshot) string {
 		)
 	}
 	if rule.TrafficQuota != nil {
-		fmt.Fprintf(&text, "Traffic Quota: %s (%s)\n", quotaConfigStr(rule.TrafficQuota), rule.TrafficQuota.Timezone)
+		fmt.Fprintf(&text, "Traffic Quota: %s (%s)\n",
+			html.EscapeString(quotaConfigStr(rule.TrafficQuota)),
+			html.EscapeString(rule.TrafficQuota.Timezone),
+		)
 	}
 	fmt.Fprintf(&text,
-		"\n*Traffic*\n"+
+		"\n<b>Traffic</b>\n"+
 			"Upload: %s\n"+
 			"Download: %s\n"+
 			"Connections: %d",
@@ -695,10 +704,10 @@ func formatRuleDetail(rule engine.Rule, snap engine.TrafficSnapshot) string {
 			text.WriteString("\nQuota Usage: unavailable")
 		} else {
 			if snap.Quota.Daily != nil {
-				fmt.Fprintf(&text, "\nDaily Quota: %s", botQuotaPeriodStr(snap.Quota.Daily, rule.TrafficQuota.Timezone))
+				fmt.Fprintf(&text, "\nDaily Quota: %s", html.EscapeString(botQuotaPeriodStr(snap.Quota.Daily, rule.TrafficQuota.Timezone)))
 			}
 			if snap.Quota.Monthly != nil {
-				fmt.Fprintf(&text, "\nMonthly Quota: %s", botQuotaPeriodStr(snap.Quota.Monthly, rule.TrafficQuota.Timezone))
+				fmt.Fprintf(&text, "\nMonthly Quota: %s", html.EscapeString(botQuotaPeriodStr(snap.Quota.Monthly, rule.TrafficQuota.Timezone)))
 			}
 		}
 		fmt.Fprintf(&text, "\nQuota Rejected: %s", formatBytes(snap.QuotaRejectedBytes))
@@ -758,8 +767,8 @@ func buildRuleMessages(rules []engine.Rule, statsMap map[string]engine.TrafficSn
 	current := header
 	for _, rule := range rules {
 		stats := statsMap[rule.RuleID]
-		listen := fmt.Sprintf("%s:%d", rule.ListenAddr, rule.ListenPort)
-		target := fmt.Sprintf("%s:%d", rule.TargetAddr, rule.TargetPort)
+		listen := formatBotEndpoint(rule.ListenAddr, rule.ListenPort)
+		target := formatBotEndpoint(rule.TargetAddr, rule.TargetPort)
 		addr := truncateRunes(listen+"->"+target, 22)
 		line := fmt.Sprintf("%-14s %-6s %-22s %6d %10s %10s\n",
 			truncateRunes(rule.Name, 14),

@@ -514,3 +514,32 @@ rules:
 		t.Fatalf("UDPMaxSessions() = (%d, %d), want restored (64, 0)", limit, active)
 	}
 }
+
+func TestReloadRejectsDNSFallbacksChangeWithRestartRequired(t *testing.T) {
+	configPath := t.TempDir() + "/config.yaml"
+	initialRaw := "version: 1\nrules: []\n"
+	if err := os.WriteFile(configPath, []byte(initialRaw), 0644); err != nil {
+		t.Fatal(err)
+	}
+	startup, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("version: 1\ndns_fallbacks: [1.1.1.1]\nrules: []\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runtime := testRuntime(config.AuthConfig{})
+	runtime.ConfigPath = configPath
+	runtime.StartupConfig = &startup
+	defer runtime.Manager.StopAll()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/reload", nil)
+	NewHandler(runtime).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("reload status = %d, want 409; body=%s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "dns_fallbacks") {
+		t.Fatalf("reload body missing dns_fallbacks field: %s", recorder.Body.String())
+	}
+}

@@ -188,6 +188,12 @@ func TestNewHTTPClient(t *testing.T) {
 			t.Fatalf("want http.DefaultClient; got %v %v", got, err)
 		}
 	})
+	t.Run("no opts with positive timeout enforces timeout", func(t *testing.T) {
+		got, err := NewHTTPClient(ClientTLSOptions{}, 5*time.Second)
+		if err != nil || got == nil || got == http.DefaultClient || got.Timeout != 5*time.Second {
+			t.Fatalf("want dedicated client with 5s timeout; got %+v %v", got, err)
+		}
+	})
 	t.Run("opts build transport with tls config", func(t *testing.T) {
 		hc, err := NewHTTPClient(ClientTLSOptions{InsecureSkipVerify: true}, 5*time.Second)
 		if err != nil || hc == nil || hc.Timeout != 5*time.Second {

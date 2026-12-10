@@ -438,3 +438,50 @@ rules: # keep rules comment
 		t.Fatalf("anchor-merged policy was lost: %+v", cfg.Rules[0])
 	}
 }
+
+func TestParseDNSFallbacksDefaultsCustomAndSystemOnly(t *testing.T) {
+	omitted, err := Parse([]byte("version: 1\nrules: []\n"))
+	if err != nil {
+		t.Fatalf("parse omitted dns_fallbacks: %v", err)
+	}
+	if omitted.DNSFallbacks != nil {
+		t.Fatalf("expected nil DNSFallbacks when omitted, got %v", *omitted.DNSFallbacks)
+	}
+	if want := []string{"223.5.5.5:53", "119.29.29.29:53"}; !reflect.DeepEqual(omitted.EffectiveDNSFallbacks(), want) {
+		t.Fatalf("default EffectiveDNSFallbacks = %v, want %v", omitted.EffectiveDNSFallbacks(), want)
+	}
+
+	overseas, err := Parse([]byte("version: 1\ndns_fallbacks:\n  - 1.1.1.1\n  - 8.8.8.8:53\n  - 2606:4700:4700::1111\n  - 1.1.1.1:53\nrules: []\n"))
+	if err != nil {
+		t.Fatalf("parse overseas dns_fallbacks: %v", err)
+	}
+	if len(overseas.UnknownFields) != 0 {
+		t.Fatalf("dns_fallbacks flagged as unknown field: %v", overseas.UnknownFields)
+	}
+	wantOverseas := []string{"1.1.1.1:53", "8.8.8.8:53", "[2606:4700:4700::1111]:53"}
+	if !reflect.DeepEqual(overseas.EffectiveDNSFallbacks(), wantOverseas) {
+		t.Fatalf("overseas EffectiveDNSFallbacks = %v, want %v", overseas.EffectiveDNSFallbacks(), wantOverseas)
+	}
+
+	disabled, err := Parse([]byte("version: 1\ndns_fallbacks: []\nrules: []\n"))
+	if err != nil {
+		t.Fatalf("parse empty dns_fallbacks: %v", err)
+	}
+	if disabled.DNSFallbacks == nil || len(disabled.EffectiveDNSFallbacks()) != 0 {
+		t.Fatalf("empty dns_fallbacks should disable fallbacks, got %v", disabled.EffectiveDNSFallbacks())
+	}
+}
+
+func TestParseRejectsInvalidDNSFallbacks(t *testing.T) {
+	invalid := []string{
+		"version: 1\ndns_fallbacks: [dns.google]\nrules: []\n",
+		"version: 1\ndns_fallbacks: ['1.1.1.1:99999']\nrules: []\n",
+		"version: 1\ndns_fallbacks: ['0.0.0.0']\nrules: []\n",
+		"version: 1\ndns_fallbacks: ['1.1.1.1','1.0.0.1','8.8.8.8','8.8.4.4','9.9.9.9','149.112.112.112','208.67.222.222','208.67.220.220','4.2.2.1']\nrules: []\n",
+	}
+	for _, raw := range invalid {
+		if _, err := Parse([]byte(raw)); err == nil {
+			t.Fatalf("expected invalid dns_fallbacks to fail: %s", raw)
+		}
+	}
+}

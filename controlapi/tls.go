@@ -102,11 +102,14 @@ func BuildClientTLSConfig(o ClientTLSOptions) (*tls.Config, error) {
 }
 
 // NewHTTPClient returns an *http.Client for talking to the control API. When no
-// TLS option is set it returns http.DefaultClient (preserving existing
-// behavior). A non-zero timeout applies an overall request deadline.
+// TLS option is set and timeout is non-positive it returns http.DefaultClient;
+// a positive timeout always produces a client enforcing that request deadline.
 func NewHTTPClient(opts ClientTLSOptions, timeout time.Duration) (*http.Client, error) {
 	if !opts.Any() {
-		return http.DefaultClient, nil
+		if timeout <= 0 {
+			return http.DefaultClient, nil
+		}
+		return &http.Client{Timeout: timeout}, nil
 	}
 	tlsCfg, err := BuildClientTLSConfig(opts)
 	if err != nil {

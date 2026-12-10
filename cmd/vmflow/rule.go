@@ -862,7 +862,7 @@ func printRuleSummary(stdout io.Writer, options ruleOptions, rule engine.Rule, t
 		return
 	}
 	translator = translatorOrEnglish(translator)
-	fmt.Fprintln(stdout, translator.Tf("cli.init.rule_summary", rule.RuleID, rule.Protocol, rule.ListenAddr, rule.ListenPort, rule.TargetAddr, rule.TargetPort))
+	fmt.Fprintln(stdout, translator.Tf("cli.init.rule_summary", rule.RuleID, rule.Protocol, formatSummaryHost(rule.ListenAddr), rule.ListenPort, formatSummaryHost(rule.TargetAddr), rule.TargetPort))
 }
 
 // ruleMutationClosure builds the shared single-rule mutation. The returned

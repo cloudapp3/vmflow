@@ -411,10 +411,17 @@ func normalizeControlPath(path string) string {
 	path = strings.TrimSpace(path)
 	switch path {
 	case "/metrics",
+		"/healthz",
+		"/v1/session",
 		"/v1/rules",
 		"/v1/stats",
 		"/v1/precheck",
 		"/v1/reload",
+		"/v1/config/rules",
+		"/v1/config/rules/precheck",
+		"/v1/config/bot",
+		"/v1/bot/start",
+		"/v1/bot/stop",
 		"/v1/certs",
 		"/v1/certs/obtain",
 		"/v1/certs/review":
@@ -446,20 +453,20 @@ func sortedStringKeys(values map[string]int64) []string {
 }
 
 func sortedControlKeys(values map[controlRequestKey]controlRequestStats) []controlRequestKey {
-	keys := make([]controlRequestKey, 0, len(values))
+	result := make([]controlRequestKey, 0, len(values))
 	for key := range values {
-		keys = append(keys, key)
+		result = append(result, key)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Path != keys[j].Path {
-			return keys[i].Path < keys[j].Path
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Path != result[j].Path {
+			return result[i].Path < result[j].Path
 		}
-		if keys[i].Method != keys[j].Method {
-			return keys[i].Method < keys[j].Method
+		if result[i].Method != result[j].Method {
+			return result[i].Method < result[j].Method
 		}
-		return keys[i].Status < keys[j].Status
+		return result[i].Status < result[j].Status
 	})
-	return keys
+	return result
 }
 
 func sortedApplyKeys(values map[applyActionKey]int64) []applyActionKey {

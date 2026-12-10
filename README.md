@@ -208,6 +208,9 @@ version: 1
 language: en                       # CLI/TUI: en or zh-CN
 control_port: 19090                  # management always binds to 127.0.0.1
 udp_max_sessions: 256              # all UDP sessions in this process
+# dns_fallbacks:                   # optional; omit for 223.5.5.5 / 119.29.29.29, [] for system DNS only
+#   - 1.1.1.1:53
+#   - 8.8.8.8:53
 
 log:
   level: info
@@ -254,13 +257,18 @@ rules:
       - 2001:db8:100::/48
 ```
 
-DNS failover is automatic and has no configuration surface. Init target checks,
-precheck, and TCP/UDP/HTTP/HTTPS outbound connections try the operating system
-resolver first. On timeout or network failure, vmflow falls back in order to
-`223.5.5.5:53` and `119.29.29.29:53`. A failed source is skipped for 30 seconds,
-then retried automatically so recovered system DNS becomes primary again.
-Definitive `NXDOMAIN` responses do not trigger public fallback, which avoids
-leaking invalid or internal names. Literal IP targets bypass DNS entirely.
+DNS failover is automatic by default and optionally configurable via top-level
+`dns_fallbacks`. Init target checks, precheck, and outbound connections try the
+operating system resolver first. On timeout or network failure, vmflow falls
+back in order to `223.5.5.5:53` and `119.29.29.29:53` unless overridden by
+`dns_fallbacks` (for example `["1.1.1.1", "8.8.8.8"]` on overseas hosts, or `[]`
+to disable public fallback and use system DNS only; bare IPv4/IPv6 literals
+default to port `53`). A failed source is skipped for 30 seconds, then retried
+automatically so recovered system DNS becomes primary again. Definitive
+`NXDOMAIN` responses do not trigger public fallback, which avoids leaking
+invalid or internal names. Literal IP targets bypass DNS entirely, and UDP
+hostname targets refresh periodically in the background with stale-on-error
+retention and automatic session cutover when a DDNS target IP changes.
 
 `bandwidth_limit` limits the aggregate traffic of one `rule_id`, rather than
 each connection separately. Upload and download have independent token buckets.
@@ -334,9 +342,9 @@ An explicit relative `stats.path` is resolved beside the config file. vmflow
 refuses to start if the stats path aliases the config file or cannot be written.
 
 Hot reload applies only `rules` and `udp_max_sessions`. Changes to the local
-management port, auth, TLS, logging, bot, ACME, certificate cache, certificate
-review, or stats persistence require a vmflow process restart and are rejected
-by reload while the old runtime settings remain active.
+management port, `dns_fallbacks`, auth, TLS, logging, bot, ACME, certificate
+cache, certificate review, or stats persistence require a vmflow process restart
+and are rejected by reload while the old runtime settings remain active.
 
 The management listener always binds to `127.0.0.1`; `control_port` changes only
 its port. Use an SSH tunnel when CLI/TUI access is needed from another host.

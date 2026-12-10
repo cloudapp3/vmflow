@@ -32,6 +32,8 @@ func TestWriteMetrics(t *testing.T) {
 
 	collector := New(manager)
 	collector.ObserveControlRequest("GET", "/v1/rules", 200, 10*time.Millisecond)
+	collector.ObserveControlRequest("GET", "/v1/session", 200, 3*time.Millisecond)
+	collector.ObserveControlRequest("PUT", "/v1/config/rules", 200, 15*time.Millisecond)
 	collector.ObserveReload("ok")
 	collector.ObserveApplyResult(result)
 	traffic.IncSourceIPDenied("disabled")
@@ -60,6 +62,8 @@ func TestWriteMetrics(t *testing.T) {
 		`vmflow_rule_quota_blocked{rule_id="disabled",protocol="udp"} 0`,
 		`vmflow_rule_quota_rejected_bytes_total{rule_id="disabled",protocol="udp"} 7`,
 		`vmflow_control_requests_total{method="GET",path="/v1/rules",status="200"} 1`,
+		`vmflow_control_requests_total{method="GET",path="/v1/session",status="200"} 1`,
+		`vmflow_control_requests_total{method="PUT",path="/v1/config/rules",status="200"} 1`,
 		`vmflow_reload_total{status="ok"} 1`,
 		`vmflow_rule_apply_total{action="unchanged",status="ok"} 1`,
 	} {
@@ -101,10 +105,22 @@ func TestNormalizeControlPath(t *testing.T) {
 		path string
 		want string
 	}{
-		{name: "fixed", path: "/v1/precheck", want: "/v1/precheck"},
+		{name: "metrics", path: "/metrics", want: "/metrics"},
+		{name: "healthz", path: "/healthz", want: "/healthz"},
+		{name: "session", path: "/v1/session", want: "/v1/session"},
+		{name: "rules", path: "/v1/rules", want: "/v1/rules"},
+		{name: "stats", path: "/v1/stats", want: "/v1/stats"},
+		{name: "fixed precheck", path: "/v1/precheck", want: "/v1/precheck"},
+		{name: "reload", path: "/v1/reload", want: "/v1/reload"},
+		{name: "config rules", path: "/v1/config/rules", want: "/v1/config/rules"},
+		{name: "config rules precheck", path: "/v1/config/rules/precheck", want: "/v1/config/rules/precheck"},
+		{name: "config bot", path: "/v1/config/bot", want: "/v1/config/bot"},
+		{name: "bot start", path: "/v1/bot/start", want: "/v1/bot/start"},
+		{name: "bot stop", path: "/v1/bot/stop", want: "/v1/bot/stop"},
 		{name: "cert detail", path: "/v1/certs/example.com", want: "/v1/certs/{domain}"},
 		{name: "cert obtain", path: "/v1/certs/obtain", want: "/v1/certs/obtain"},
 		{name: "nested unknown", path: "/v1/certs/example.com/private", want: "/unknown"},
+		{name: "config rules sub-path unknown", path: "/v1/config/rules/extra", want: "/unknown"},
 		{name: "empty", path: "", want: "/unknown"},
 		{name: "unknown", path: "/v1/attacker", want: "/unknown"},
 	}

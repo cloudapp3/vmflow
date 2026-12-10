@@ -144,7 +144,7 @@ func printInitServiceReady(output io.Writer, result initResult, serviceName stri
 		fmt.Fprintln(output, translator.Tf("cli.init.language_summary", result.Language))
 	}
 	if strings.TrimSpace(result.Rule.RuleID) != "" {
-		fmt.Fprintln(output, translator.Tf("cli.init.rule_summary", result.Rule.RuleID, result.Rule.Protocol, result.Rule.ListenAddr, result.Rule.ListenPort, result.Rule.TargetAddr, result.Rule.TargetPort))
+		fmt.Fprintln(output, translator.Tf("cli.init.rule_summary", result.Rule.RuleID, result.Rule.Protocol, formatSummaryHost(result.Rule.ListenAddr), result.Rule.ListenPort, formatSummaryHost(result.Rule.TargetAddr), result.Rule.TargetPort))
 	}
 	if result.ProfilePath != "" {
 		fmt.Fprintln(output, translator.Tf("cli.init.management_profile", result.ProfilePath))

@@ -17,11 +17,81 @@ import (
 const (
 	defaultQueryTimeout    = 2 * time.Second
 	defaultFailureCooldown = 30 * time.Second
+	defaultDNSPort         = 53
+
+	// MaxFallbackEndpoints bounds the per-lookup failover chain length.
+	MaxFallbackEndpoints = 8
 )
 
 var builtInFallbackEndpoints = [...]string{
 	"223.5.5.5:53",
 	"119.29.29.29:53",
+}
+
+// DefaultFallbackEndpoints returns a copy of vmflow's built-in fallback DNS
+// endpoints used when dns_fallbacks is omitted from configuration.
+func DefaultFallbackEndpoints() []string {
+	out := make([]string, len(builtInFallbackEndpoints))
+	copy(out, builtInFallbackEndpoints[:])
+	return out
+}
+
+// NormalizeFallbackEndpoint validates and canonicalizes one fallback DNS server
+// entry into "ip:port" or "[ipv6]:port" form. Bare IPv4/IPv6 literals default
+// to port 53. Hostnames are rejected to avoid recursive resolution cycles.
+func NormalizeFallbackEndpoint(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", errors.New("empty DNS fallback endpoint")
+	}
+
+	var host string
+	port := defaultDNSPort
+
+	// Bare IPv4/IPv6 (including IPv4-mapped IPv6) or bracketed [IPv6] without port.
+	if addr, err := parseLiteralDNSIP(value); err == nil {
+		return net.JoinHostPort(addr.String(), strconv.Itoa(port)), nil
+	}
+	if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+		if addr, err := parseLiteralDNSIP(value[1 : len(value)-1]); err == nil {
+			return net.JoinHostPort(addr.String(), strconv.Itoa(port)), nil
+		}
+	}
+
+	rawHost, portText, err := net.SplitHostPort(value)
+	if err != nil {
+		return "", fmt.Errorf("must be a literal IP or IP:port endpoint: %q", raw)
+	}
+	parsedPort, portErr := strconv.Atoi(strings.TrimSpace(portText))
+	if portErr != nil || parsedPort < 1 || parsedPort > 65535 {
+		return "", fmt.Errorf("DNS fallback port must be between 1 and 65535: %q", raw)
+	}
+	addr, ipErr := parseLiteralDNSIP(rawHost)
+	if ipErr != nil {
+		return "", fmt.Errorf("%w: %q", ipErr, raw)
+	}
+	host = addr.String()
+	port = parsedPort
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
+
+func parseLiteralDNSIP(raw string) (netip.Addr, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return netip.Addr{}, errors.New("missing DNS fallback IP address")
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}, errors.New("DNS fallback must be a literal IP address, not a hostname")
+	}
+	if addr.Zone() != "" {
+		return netip.Addr{}, errors.New("DNS fallback IP zones are not supported")
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsMulticast() {
+		return netip.Addr{}, errors.New("DNS fallback IP cannot be unspecified or multicast")
+	}
+	return addr, nil
 }
 
 type sourceHealth struct {
@@ -51,9 +121,9 @@ func (source lookupSource) markUnhealthy(until time.Time) {
 	}
 }
 
-// Resolver tries the host operating system policy first and then the built-in
-// domestic fallback resolvers. Temporarily failed sources are retried after a
-// short cooldown, so normal system DNS automatically becomes primary again.
+// Resolver tries the host operating system policy first and then any configured
+// fallback resolvers. Temporarily failed sources are retried after a short
+// cooldown, so normal system DNS automatically becomes primary again.
 type Resolver struct {
 	sources         []lookupSource
 	queryTimeout    time.Duration
@@ -61,11 +131,29 @@ type Resolver struct {
 	now             func() time.Time
 }
 
-// New builds vmflow's zero-configuration DNS resolver.
+// New builds vmflow's default DNS resolver (system first, then built-in
+// fallback endpoints).
 func New() *Resolver {
-	sources := make([]lookupSource, 0, 1+len(builtInFallbackEndpoints))
+	return NewWithFallbacks(builtInFallbackEndpoints[:])
+}
+
+// NewWithFallbacks builds a DNS resolver that queries the system resolver first
+// and then the supplied fallback endpoints in order. An empty slice disables
+// public fallback queries while keeping system resolution active. Invalid or
+// duplicate fallback entries are skipped after normalization.
+func NewWithFallbacks(fallbacks []string) *Resolver {
+	sources := make([]lookupSource, 0, 1+len(fallbacks))
 	sources = append(sources, sourceFromNetResolver("system", net.DefaultResolver))
-	for _, endpoint := range builtInFallbackEndpoints {
+	seen := make(map[string]struct{}, len(fallbacks))
+	for _, raw := range fallbacks {
+		endpoint, err := NormalizeFallbackEndpoint(raw)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[endpoint]; dup {
+			continue
+		}
+		seen[endpoint] = struct{}{}
 		sources = append(sources, sourceFromNetResolver(endpoint, resolverForEndpoint(endpoint)))
 	}
 	return newResolver(sources, defaultQueryTimeout, defaultFailureCooldown, time.Now)

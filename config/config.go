@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudapp3/vmflow/dnsresolver"
 	"github.com/cloudapp3/vmflow/engine"
 	"github.com/cloudapp3/vmflow/internal/i18n"
 	"gopkg.in/yaml.v3"
@@ -34,6 +35,7 @@ type File struct {
 	DeprecatedControlListenAddr     string           `json:"-" yaml:"control_listen_addr,omitempty"`
 	UsedDeprecatedControlListenAddr bool             `json:"-" yaml:"-"`
 	UDPMaxSessions                  int              `json:"udp_max_sessions,omitempty" yaml:"udp_max_sessions,omitempty"`
+	DNSFallbacks                    *[]string        `json:"dns_fallbacks,omitempty" yaml:"dns_fallbacks,omitempty"`
 	ControlTLS                      ControlTLSConfig `json:"control_tls,omitempty" yaml:"control_tls,omitempty"`
 	Log                             LogConfig        `json:"log,omitempty" yaml:"log,omitempty"`
 	Auth                            AuthConfig       `json:"auth,omitempty" yaml:"auth,omitempty"`
@@ -63,6 +65,16 @@ type File struct {
 // intentionally fixed so configuration can change only the local port.
 func (f File) ControlListenAddress() string {
 	return net.JoinHostPort(DefaultControlHost, strconv.Itoa(f.ControlPort))
+}
+
+// EffectiveDNSFallbacks returns the fallback DNS servers to try after the
+// host's system resolver. Omitting dns_fallbacks uses vmflow's built-in
+// defaults; setting dns_fallbacks: [] disables public fallback queries.
+func (f File) EffectiveDNSFallbacks() []string {
+	if f.DNSFallbacks == nil {
+		return dnsresolver.DefaultFallbackEndpoints()
+	}
+	return append([]string(nil), (*f.DNSFallbacks)...)
 }
 
 // StatsConfig controls optional persistence of cumulative traffic counters so
@@ -163,6 +175,11 @@ func Parse(raw []byte) (File, error) {
 	if cfg.UDPMaxSessions < 0 || cfg.UDPMaxSessions > engine.MaxUDPGlobalMaxSessions {
 		return File{}, fmt.Errorf("udp_max_sessions must be 0 (default) or between 1 and %d", engine.MaxUDPGlobalMaxSessions)
 	}
+	normalizedFallbacks, err := normalizeDNSFallbacks(cfg.DNSFallbacks)
+	if err != nil {
+		return File{}, err
+	}
+	cfg.DNSFallbacks = normalizedFallbacks
 	cfg.Log = normalizeLog(cfg.Log)
 	normalizedStats, err := normalizeStats(cfg.Stats)
 	if err != nil {
@@ -437,4 +454,27 @@ func normalizeAuth(auth AuthConfig) (AuthConfig, error) {
 		return AuthConfig{}, fmt.Errorf("auth enabled but no tokens configured")
 	}
 	return auth, nil
+}
+
+func normalizeDNSFallbacks(raw *[]string) (*[]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if len(*raw) > dnsresolver.MaxFallbackEndpoints {
+		return nil, fmt.Errorf("dns_fallbacks exceeds maximum of %d entries", dnsresolver.MaxFallbackEndpoints)
+	}
+	normalized := make([]string, 0, len(*raw))
+	seen := make(map[string]struct{}, len(*raw))
+	for index, item := range *raw {
+		endpoint, err := dnsresolver.NormalizeFallbackEndpoint(item)
+		if err != nil {
+			return nil, fmt.Errorf("dns_fallbacks[%d]: %w", index, err)
+		}
+		if _, dup := seen[endpoint]; dup {
+			continue
+		}
+		seen[endpoint] = struct{}{}
+		normalized = append(normalized, endpoint)
+	}
+	return &normalized, nil
 }
